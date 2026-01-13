@@ -1,0 +1,20 @@
+services:
+  db:
+    image: postgres:16
+    container_name: sbs_autopilot_db
+    environment:
+      POSTGRES_DB: autopilot
+      POSTGRES_USER: autopilot
+      POSTGRES_PASSWORD: autopilot_dev_pw
+    ports:
+      - "55432:5432"
+    volumes:
+      - autopilot_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U autopilot -d autopilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  autopilot_pgdata:
