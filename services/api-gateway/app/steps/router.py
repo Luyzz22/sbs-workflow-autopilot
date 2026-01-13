@@ -59,7 +59,7 @@ def run_step(payload: StepRunIn, request: Request):
             existing = conn.execute(
                 text(
                     """
-                    SELECT id, step_run_id, status, response_json
+                    SELECT id, step_run_id, status, response_json, error
                     FROM tool_call
                     WHERE tenant_id=:tenant_id AND idempotency_key=:idem
                     LIMIT 1
@@ -69,7 +69,12 @@ def run_step(payload: StepRunIn, request: Request):
             ).fetchone()
 
             if existing:
-                tool_call_id, step_run_id, tool_status, response_json = existing
+                tool_call_id, step_run_id, tool_status, response_json, tool_error = existing
+                if tool_status != "succeeded":
+                    raise HTTPException(
+                        status_code=500,
+                        detail={"error": "tool_failed", "tool_call_id": tool_call_id, "message": tool_error or "tool_call_failed"},
+                    )
                 # Fetch attempt + status from step_run for completeness
                 sr = conn.execute(
                     text(
@@ -188,6 +193,56 @@ def run_step(payload: StepRunIn, request: Request):
                     )
                 except UnknownToolError as ex:
                     raise HTTPException(status_code=400, detail={'error': 'unknown_tool', 'message': str(ex)})
+                except Exception as ex:
+                    tool_error = str(ex)
+                    # Mark tool_call failed (ledger) + step_run failed, then audit tool.failed + step.failed
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE tool_call
+                            SET status='failed',
+                                error=:error,
+                                finished_at=now(),
+                                duration_ms=(EXTRACT(EPOCH FROM (now() - created_at)) * 1000)::int
+                            WHERE tenant_id=:tenant_id AND id=:id
+                            """
+                        ),
+                        {"tenant_id": str(tenant_id), "id": tool_call_id, "error": tool_error},
+                    )
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE step_run
+                            SET status='failed',
+                                error_json=CAST(:error_json AS jsonb),
+                                finished_at=now()
+                            WHERE tenant_id=:tenant_id AND id=:id
+                            """
+                        ),
+                        {"tenant_id": str(tenant_id), "id": step_run_id, "error_json": json.dumps({"error": "tool_failed", "message": tool_error})},
+                    )
+                    append_audit_event(
+                        conn,
+                        tenant_id=str(tenant_id),
+                        workflow_run_id=run_id,
+                        step_run_id=step_run_id,
+                        event_type="tool.failed",
+                        event_json={"tool_name": payload.tool.tool_name, "tool_call_id": tool_call_id, "error": tool_error},
+                        prev_chain_hash=None,
+                    )
+                    append_audit_event(
+                        conn,
+                        tenant_id=str(tenant_id),
+                        workflow_run_id=run_id,
+                        step_run_id=step_run_id,
+                        event_type="step.failed",
+                        event_json={"attempt": int(attempt), "step_key": payload.step_key, "error": tool_error},
+                        prev_chain_hash=None,
+                    )
+                    raise HTTPException(
+                        status_code=500,
+                        detail={"error": "tool_failed", "tool_call_id": tool_call_id, "message": tool_error},
+                    )
                 resp_canon = _canon_json(resp_json)
                 resp_sha = _sha256_hex(resp_canon)
 

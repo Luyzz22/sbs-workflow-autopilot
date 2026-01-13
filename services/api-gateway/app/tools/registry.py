@@ -4,11 +4,13 @@ from typing import Callable, Dict
 
 from .types import ToolContext, JsonObject
 from . import echo
+from . import fail
 
 ToolFn = Callable[[JsonObject, ToolContext], JsonObject]
 
 TOOL_REGISTRY: Dict[str, ToolFn] = {
     "tool.echo": echo.execute,
+    "tool.fail": fail.execute,
 }
 
 
