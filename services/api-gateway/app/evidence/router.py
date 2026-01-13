@@ -11,25 +11,21 @@ from ..audit.store import get_last_chain_hash, append_audit_event
 
 router = APIRouter(prefix="/evidence", tags=["evidence"])
 
-def _canonical_hash(obj) -> str:
-    # deterministisch: gleiche JSON-Struktur => gleicher Hash
-    s = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+def _canonical_sha256(kind: str, obj: dict) -> str:
+    payload = {"kind": kind, "object_ref": obj}
+    s = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
 @router.post("", response_model=EvidenceCreateOut)
 def create_evidence(request: Request, payload: EvidenceCreateIn):
     tenant_id = request.state.tenant_id
 
-    computed_hash = _canonical_hash({
-        "kind": payload.kind,
-        "uri": payload.uri,
-        "content_json": payload.content_json,
-    })
+    computed = _canonical_sha256(payload.kind, payload.object_ref)
 
-    if payload.content_hash and payload.content_hash != computed_hash:
+    if payload.sha256 and payload.sha256 != computed:
         return JSONResponse(
             status_code=400,
-            content={"detail": "content_hash_mismatch", "computed": computed_hash, "provided": payload.content_hash},
+            content={"detail": "sha256_mismatch", "computed": computed, "provided": payload.sha256},
         )
 
     try:
@@ -48,20 +44,18 @@ def create_evidence(request: Request, payload: EvidenceCreateIn):
                 text(
                     """
                     INSERT INTO evidence_artifact
-                      (id, tenant_id, workflow_run_id, step_run_id, kind, uri, content_json, content_hash)
+                      (id, tenant_id, workflow_run_id, kind, object_ref, sha256)
                     VALUES
-                      (:id, :tenant_id, :workflow_run_id, :step_run_id, :kind, :uri, CAST(:content_json AS jsonb), :content_hash)
+                      (:id, :tenant_id, :workflow_run_id, :kind, CAST(:object_ref AS jsonb), :sha256)
                     """
                 ),
                 {
                     "id": str(evidence_id),
                     "tenant_id": str(tenant_id),
                     "workflow_run_id": str(payload.workflow_run_id),
-                    "step_run_id": str(payload.step_run_id) if payload.step_run_id else None,
                     "kind": payload.kind,
-                    "uri": payload.uri,
-                    "content_json": json.dumps(payload.content_json, ensure_ascii=False),
-                    "content_hash": computed_hash,
+                    "object_ref": json.dumps(payload.object_ref, ensure_ascii=False),
+                    "sha256": computed,
                 },
             )
 
@@ -71,24 +65,22 @@ def create_evidence(request: Request, payload: EvidenceCreateIn):
                 conn=conn,
                 tenant_id=str(tenant_id),
                 workflow_run_id=str(payload.workflow_run_id),
-                step_run_id=str(payload.step_run_id) if payload.step_run_id else None,
+                step_run_id=None,
                 event_type="evidence.created",
                 event_json={
                     "evidence_id": str(evidence_id),
                     "kind": payload.kind,
-                    "uri": payload.uri,
-                    "content_hash": computed_hash,
+                    "sha256": computed,
                 },
                 prev_chain_hash=prev,
             )
 
             conn.commit()
 
-        return EvidenceCreateOut(evidence_id=evidence_id, content_hash=computed_hash)
+        return EvidenceCreateOut(evidence_id=evidence_id, sha256=computed)
 
     except Exception as e:
         return JSONResponse(status_code=500, content={"detail": "evidence_create_failed", "error": str(e)})
-
 
 @router.get("", response_model=EvidenceListOut)
 def list_evidence(request: Request, workflow_run_id: str):
@@ -98,7 +90,7 @@ def list_evidence(request: Request, workflow_run_id: str):
         rows = conn.execute(
             text(
                 """
-                SELECT id, workflow_run_id, step_run_id, kind, uri, content_hash
+                SELECT id, workflow_run_id, kind, sha256, object_ref
                 FROM evidence_artifact
                 WHERE tenant_id=:tenant_id AND workflow_run_id=:run_id
                 ORDER BY created_at ASC
@@ -107,16 +99,17 @@ def list_evidence(request: Request, workflow_run_id: str):
             {"tenant_id": str(tenant_id), "run_id": workflow_run_id},
         ).fetchall()
 
-    return EvidenceListOut(
-        items=[
+    items = []
+    for r in rows:
+        obj = r.object_ref or {}
+        items.append(
             EvidenceListItem(
                 id=r.id,
                 workflow_run_id=r.workflow_run_id,
-                step_run_id=r.step_run_id,
                 kind=r.kind,
-                uri=r.uri,
-                content_hash=r.content_hash,
+                sha256=r.sha256,
+                object_ref=obj,
             )
-            for r in rows
-        ]
-    )
+        )
+
+    return EvidenceListOut(items=items)
