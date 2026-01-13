@@ -4,7 +4,7 @@ from sqlalchemy import text
 
 from .schemas import RunCreateIn, RunCreateOut
 from ..db.conn import db_conn
-from ..audit.hashchain import chain_hash
+from ..audit.store import get_last_chain_hash, append_audit_event
 
 router = APIRouter(prefix="/workflows", tags=["workflows"])
 
@@ -12,7 +12,6 @@ router = APIRouter(prefix="/workflows", tags=["workflows"])
 def create_run(request: Request, payload: RunCreateIn):
     tenant_id = request.state.tenant_id
 
-    # Find workflow_definition by (tenant, key, version)
     with db_conn() as conn:
         wf = conn.execute(
             text(
@@ -27,7 +26,6 @@ def create_run(request: Request, payload: RunCreateIn):
         ).fetchone()
 
         if not wf:
-            # deterministic: do not auto-create defs here
             return RunCreateOut(workflow_run_id=uuid4(), status="missing_workflow_definition")
 
         run_id = uuid4()
@@ -53,7 +51,6 @@ def create_run(request: Request, payload: RunCreateIn):
             },
         )
 
-        # Append audit event (hash-chained). For MVP we use empty prev hash.
         event_json = {
             "action": "workflow_run_created",
             "workflow_key": payload.workflow_key,
@@ -62,29 +59,16 @@ def create_run(request: Request, payload: RunCreateIn):
             "risk_tier": payload.risk_tier,
             "cost_cap_cents": payload.cost_cap_cents,
         }
-        ch = chain_hash(None, {
-            "tenant_id": str(tenant_id),
-            "workflow_run_id": str(run_id),
-            "step_run_id": None,
-            "event_type": "run.created",
-            "event_json": event_json,
-        })
 
-        conn.execute(
-            text(
-                """
-                INSERT INTO audit_event (id, tenant_id, workflow_run_id, step_run_id, event_type, event_json, chain_hash)
-                VALUES (:id, :tenant_id, :workflow_run_id, NULL, :event_type, CAST(:event_json AS jsonb), :chain_hash)
-                """
-            ),
-            {
-                "id": str(uuid4()),
-                "tenant_id": str(tenant_id),
-                "workflow_run_id": str(run_id),
-                "event_type": "run.created",
-                "event_json": json_dumps(event_json),
-                "chain_hash": ch,
-            },
+        prev = get_last_chain_hash(conn, str(tenant_id), str(run_id))
+        append_audit_event(
+            conn=conn,
+            tenant_id=str(tenant_id),
+            workflow_run_id=str(run_id),
+            step_run_id=None,
+            event_type="run.created",
+            event_json=event_json,
+            prev_chain_hash=prev,
         )
 
         conn.commit()
