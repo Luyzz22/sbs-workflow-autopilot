@@ -15,7 +15,6 @@ def create_approval(request: Request, payload: ApprovalCreateIn):
 
     try:
         with db_conn() as conn:
-            # ensure workflow_run exists (FK safety)
             run = conn.execute(
                 text("SELECT id FROM workflow_run WHERE tenant_id=:tenant_id AND id=:id LIMIT 1"),
                 {"tenant_id": str(tenant_id), "id": str(payload.workflow_run_id)},
@@ -46,7 +45,6 @@ def create_approval(request: Request, payload: ApprovalCreateIn):
                 },
             )
 
-            # audit
             prev = get_last_chain_hash(conn, str(tenant_id), str(payload.workflow_run_id))
             append_audit_event(
                 conn=conn,
@@ -100,6 +98,75 @@ def list_approvals(request: Request, status: str = "pending"):
             for r in rows
         ]
     )
+
+
+@router.post("/{approval_request_id}/decide")
+def decide(request: Request, approval_request_id: str, decision: str):
+    """
+    decision: 'approved' | 'rejected'
+    """
+    tenant_id = request.state.tenant_id
+    if decision not in ("approved", "rejected"):
+        return JSONResponse(status_code=400, content={"detail": "invalid_decision"})
+
+    with db_conn() as conn:
+        ar = conn.execute(
+            text(
+                """
+                SELECT id, workflow_run_id, step_run_id, status
+                FROM approval_request
+                WHERE tenant_id=:tenant_id AND id=:id
+                LIMIT 1
+                """
+            ),
+            {"tenant_id": str(tenant_id), "id": approval_request_id},
+        ).fetchone()
+
+        if not ar:
+            return JSONResponse(status_code=404, content={"detail": "approval_not_found"})
+        if ar.status != "pending":
+            return JSONResponse(status_code=409, content={"detail": "approval_not_pending", "status": ar.status})
+
+        conn.execute(
+            text(
+                """
+                UPDATE approval_request
+                SET status=:status, decided_at=now()
+                WHERE tenant_id=:tenant_id AND id=:id
+                """
+            ),
+            {"status": decision, "tenant_id": str(tenant_id), "id": approval_request_id},
+        )
+
+        # Minimal MVP semantics:
+        # - approved => workflow_run continues (status stays running)
+        # - rejected => workflow_run becomes blocked_rejected
+        if decision == "rejected":
+            conn.execute(
+                text(
+                    """
+                    UPDATE workflow_run
+                    SET status='rejected', finished_at=now()
+                    WHERE tenant_id=:tenant_id AND id=:run_id
+                    """
+                ),
+                {"tenant_id": str(tenant_id), "run_id": str(ar.workflow_run_id)},
+            )
+
+        prev = get_last_chain_hash(conn, str(tenant_id), str(ar.workflow_run_id))
+        append_audit_event(
+            conn=conn,
+            tenant_id=str(tenant_id),
+            workflow_run_id=str(ar.workflow_run_id),
+            step_run_id=str(ar.step_run_id) if ar.step_run_id else None,
+            event_type="approval.decided",
+            event_json={"approval_request_id": approval_request_id, "decision": decision},
+            prev_chain_hash=prev,
+        )
+
+        conn.commit()
+
+    return {"status": "ok", "decision": decision}
 
 
 def _json(obj) -> str:
