@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from typing import Callable, Dict
 
 from .types import ToolContext, JsonObject
@@ -10,8 +12,11 @@ ToolFn = Callable[[JsonObject, ToolContext], JsonObject]
 
 TOOL_REGISTRY: Dict[str, ToolFn] = {
     "tool.echo": echo.execute,
-    "tool.fail": fail.execute,
 }
+
+# Optional test-only tools (disabled by default)
+if os.getenv("ENABLE_TEST_TOOLS") == "1":
+    TOOL_REGISTRY["tool.fail"] = fail.execute
 
 
 def has_tool(tool_name: str) -> bool:
