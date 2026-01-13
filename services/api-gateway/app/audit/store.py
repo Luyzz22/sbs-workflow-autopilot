@@ -33,7 +33,7 @@ def append_audit_event(
     step_run_id: Optional[str],
     event_type: str,
     event_json: Dict[str, Any],
-    prev_chain_hash: Optional[str],
+    prev_chain_hash: Optional[str] | None = None,
 ) -> str:
     payload = {
         "tenant_id": tenant_id,
