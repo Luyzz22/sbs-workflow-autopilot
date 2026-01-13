@@ -16,6 +16,8 @@ from ..db.engine import engine
 
 # Audit store added in Step 7.1 (get_last_chain_hash + append_audit_event)
 from ..audit.store import append_audit_event
+from ..tools.registry import execute_tool, UnknownToolError, has_tool
+from ..tools.types import ToolContext
 
 router = APIRouter(prefix="/steps", tags=["steps"])
 
@@ -28,20 +30,8 @@ def _sha256_hex(s: str) -> str:
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
 
-def _execute_tool(tool_name: str, request_json: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    MVP stub executor:
-      - tool.echo => echoes payload
-      - tool.fail => raises error
-      - default  => generic ok response
-    """
-    if tool_name == "tool.echo":
-        return {"echo": request_json}
-    if tool_name == "tool.fail":
-        raise RuntimeError("tool_fail_requested")
-    return {"ok": True, "tool_name": tool_name, "request": request_json}
-
-
+def _execute_tool(tool_name: str, request_json: dict, ctx: ToolContext) -> dict:
+    return exec_tool(tool_name, request_json or {}, ctx)
 @router.post("/run", response_model=StepRunOut)
 def run_step(payload: StepRunIn, request: Request):
     tenant_id = getattr(request.state, "tenant_id", None)
@@ -53,6 +43,8 @@ def run_step(payload: StepRunIn, request: Request):
     idem = payload.idempotency_key
 
     tool_name = payload.tool.tool_name
+    if not has_tool(payload.tool.tool_name):
+        raise HTTPException(status_code=400, detail={"error": "unknown_tool", "message": f"Unknown tool_name={payload.tool.tool_name!r}"})
     connector_key = payload.tool.connector_key
     req_json = payload.tool.request_json or {}
 
@@ -180,7 +172,22 @@ def run_step(payload: StepRunIn, request: Request):
 
             # 5) Execute tool (stub) and persist result
             try:
-                resp_json = _execute_tool(tool_name, req_json)
+                # Execute tool via registry
+                try:
+                    ctx = ToolContext(
+                        tenant_id=str(tenant_id),
+                        workflow_run_id=run_id,
+                        step_run_id=step_run_id,
+                        tool_name=payload.tool.tool_name,
+                        connector_key=payload.tool.connector_key,
+                    )
+                    resp_json = _execute_tool(
+                        tool_name,
+                        (req_json or {}),
+                        ctx,
+                    )
+                except UnknownToolError as ex:
+                    raise HTTPException(status_code=400, detail={'error': 'unknown_tool', 'message': str(ex)})
                 resp_canon = _canon_json(resp_json)
                 resp_sha = _sha256_hex(resp_canon)
 
