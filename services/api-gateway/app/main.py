@@ -3,12 +3,14 @@ from fastapi.responses import JSONResponse
 from .audit.router import router as audit_router
 from .workflows.router import router as workflows_router
 from .approvals.router import router as approvals_router
+from .evidence.router import router as evidence_router
 
 app = FastAPI(title="SBS Workflow Autopilot API", version="0.1.0")
 
 app.include_router(audit_router)
 app.include_router(workflows_router)
 app.include_router(approvals_router)
+app.include_router(evidence_router)
 
 TENANT_HEADER = "x-tenant-id"
 EXEMPT_PATHS = {"/health", "/ready"}
