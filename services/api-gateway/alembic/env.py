@@ -1,49 +1,100 @@
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config
-from sqlalchemy import pool
-
 from alembic import context
+from sqlalchemy import engine_from_config, pool
 
-# this is the Alembic Config object, which provides
-# access to the values within the .ini file in use.
+
+# Robust imports across different invocation locations.
+# When running alembic from repo root vs services/api-gateway, "app" must resolve.
+API_ROOT = Path(__file__).resolve().parents[1]  # services/api-gateway
+if str(API_ROOT) not in sys.path:
+    sys.path.insert(0, str(API_ROOT))
+
+
 config = context.config
 
-# Interpret the config file for Python logging.
-# This line sets up loggers basically.
+# Logging configured via alembic.ini
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# add your model's MetaData object here
-# for 'autogenerate' support
-# from myapp import mymodel
-# target_metadata = mymodel.Base.metadata
-target_metadata = None
 
-# other values from the config, defined by the needs of env.py,
-# can be acquired:
-# my_important_option = config.get_main_option("my_important_option")
-# ... etc.
+def _get_database_url() -> str:
+    """
+    Enterprise rule: DB URL must be injectable via environment for CI/CD and prod.
+    Fallback to alembic.ini is allowed for local developer convenience only.
+    """
+    url = os.getenv("DATABASE_URL") or os.getenv("SQLALCHEMY_DATABASE_URL")
+    if url:
+        return url
+
+    url = config.get_main_option("sqlalchemy.url")
+    if url:
+        return url
+
+    raise RuntimeError(
+        "DATABASE_URL is not set and sqlalchemy.url is missing in alembic.ini. "
+        "Set DATABASE_URL (recommended) or configure sqlalchemy.url for local use."
+    )
+
+
+def _load_target_metadata():
+    """
+    Autogenerate needs target_metadata. Your repo scan did not find a Base/MetaData,
+    so we keep this best-effort loader and allow runtime without autogenerate.
+    If you later add SQLAlchemy models, wire your Base here.
+    """
+    candidates = [
+        ("app.db.base", "Base"),
+        ("app.db.models", "Base"),
+        ("app.models", "Base"),
+        ("app.db", "Base"),
+    ]
+
+    for module_name, symbol in candidates:
+        try:
+            mod = __import__(module_name, fromlist=[symbol])
+            base = getattr(mod, symbol)
+            md = getattr(base, "metadata", None)
+            if md is not None:
+                return md
+        except Exception:
+            continue
+
+    return None
+
+
+target_metadata = _load_target_metadata()
+
+# Fail fast only when autogenerate is explicitly requested.
+cmd_opts = getattr(config, "cmd_opts", None)
+if cmd_opts is not None and getattr(cmd_opts, "autogenerate", False) and target_metadata is None:
+    raise RuntimeError(
+        "Alembic autogenerate requested, but target_metadata could not be loaded. "
+        "Wire your SQLAlchemy Base.metadata in _load_target_metadata()."
+    )
+
+
+def include_object(object_, name, type_, reflected, compare_to):
+    # Reserved for future governance controls (skip views, etc.). Allow all for now.
+    return True
 
 
 def run_migrations_offline() -> None:
-    """Run migrations in 'offline' mode.
+    url = _get_database_url()
 
-    This configures the context with just a URL
-    and not an Engine, though an Engine is acceptable
-    here as well.  By skipping the Engine creation
-    we don't even need a DBAPI to be available.
-
-    Calls to context.execute() here emit the given string to the
-    script output.
-
-    """
-    url = config.get_main_option("sqlalchemy.url")
     context.configure(
         url=url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        include_object=include_object,
+        compare_type=True,
+        compare_server_default=True,
     )
 
     with context.begin_transaction():
@@ -51,21 +102,25 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    """Run migrations in 'online' mode.
+    url = _get_database_url()
 
-    In this scenario we need to create an Engine
-    and associate a connection with the context.
+    section = config.get_section(config.config_ini_section) or {}
+    section["sqlalchemy.url"] = url
 
-    """
     connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
+        section,
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        future=True,
     )
 
     with connectable.connect() as connection:
         context.configure(
-            connection=connection, target_metadata=target_metadata
+            connection=connection,
+            target_metadata=target_metadata,
+            include_object=include_object,
+            compare_type=True,
+            compare_server_default=True,
         )
 
         with context.begin_transaction():
@@ -76,3 +131,4 @@ if context.is_offline_mode():
     run_migrations_offline()
 else:
     run_migrations_online()
+
