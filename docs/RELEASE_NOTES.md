@@ -19,3 +19,16 @@
 - CI (develop): api-gateway-pycompile SUCCESS (latest run: 20998075011)
 - Repo hygiene: clean working tree, branches in sync
 - Ops hygiene: port 8000 free after shutdown
+
+## 2026-01-14 — Release Engineering Hardening (Step 16.x)
+- Outcome: SemVer tracking, runbook targets, CI pytest gate, lint config, and reproducible Docker runtime added.
+- Versioning: VERSION file added (SemVer baseline 0.1.0).
+- Runbook: Makefile targets (pycompile/test/lint/fmt).
+- Quality gates: CI runs pycompile + pytest; httpx installed for TestClient; PYTHONPATH set for imports.
+- Container: api-gateway Dockerfile added; /health unauthenticated; /openapi.json tenant-gated by design.
+
+### Closure Proof Bundle (Step 16.x)
+- Remote heads: main == develop at 490d43ee0e63fd9b94ba2c8788d80edc2b6316a0
+- CI (main): api-gateway-pycompile SUCCESS (run: 21003750470)
+- CI (develop): api-gateway-pycompile SUCCESS (run: 21004067265)
+- Repo hygiene: clean working tree, branches in sync
