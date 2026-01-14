@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, HTTPException
+from .runner import execute_workflow_run
 from uuid import uuid4
 from sqlalchemy import text
 
@@ -7,6 +8,17 @@ from ..db.conn import db_conn
 from ..audit.store import get_last_chain_hash, append_audit_event
 
 router = APIRouter(prefix="/workflows", tags=["workflows"])
+
+@router.post("/runs/{workflow_run_id}/execute")
+def execute_run(workflow_run_id: str, request: Request):
+    tenant_id = getattr(request.state, "tenant_id", None)
+    if not tenant_id:
+        raise HTTPException(status_code=400, detail="missing_tenant_context")
+
+    try:
+        return execute_workflow_run(tenant_id=str(tenant_id), workflow_run_id=workflow_run_id)
+    except ValueError as ex:
+        raise HTTPException(status_code=404, detail=str(ex))
 
 @router.post("/runs", response_model=RunCreateOut)
 def create_run(request: Request, payload: RunCreateIn):
