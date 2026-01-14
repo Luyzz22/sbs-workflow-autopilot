@@ -6,3 +6,9 @@
 - Controls: CI gate `api-gateway-pycompile`, PR template governance, squash-merge auditability.
 - Rollback: revert main commit `117471b...` (PR #2 squash merge).
 
+
+## 2026-01-14 — Closure Proof Bundle (Step 15.6.x)
+- Remote heads: main == develop at fbb1bd7f49c4c6a10a0d228bfa0ebd7fc5a83164
+- CI (main): api-gateway-pycompile SUCCESS (latest run: 20997531491)
+- Repo hygiene: clean working tree, branches in sync
+- Ops hygiene: port 8000 free after shutdown
