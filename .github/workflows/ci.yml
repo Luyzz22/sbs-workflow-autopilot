@@ -39,5 +39,5 @@ jobs:
           pip install httpx
       - name: Run tests
         run: |
-          pytest -q
+          PYTHONPATH=. pytest -q
 
