@@ -39,5 +39,5 @@ jobs:
           pip install httpx
       - name: Run tests
         run: |
-          PYTHONPATH=services/api-gateway pytest -q
+          pytest -q
 
