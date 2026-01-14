@@ -30,3 +30,13 @@ jobs:
           PYTHONPATH: services/api-gateway
         run: |
           python -m compileall -q app
+
+      - name: Install test deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r services/api-gateway/requirements.txt
+          pip install pytest
+      - name: Run tests
+        run: |
+          PYTHONPATH=services/api-gateway pytest -q
+
