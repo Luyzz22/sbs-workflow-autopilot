@@ -130,6 +130,8 @@ WHERE wr.tenant_id=:tenant_id AND wr.id=:id
 
         # Success: StepRunOut (pydantic model)
         step_out = resp.model_dump() if hasattr(resp, "model_dump") else dict(resp)
+        if isinstance(step_out, dict) and "step_key" not in step_out:
+            step_out["step_key"] = step_key
         results.append(step_out)
 
     with engine.begin() as conn:
@@ -139,7 +141,11 @@ WHERE wr.tenant_id=:tenant_id AND wr.id=:id
             workflow_run_id=workflow_run_id,
             step_run_id=None,
             event_type="run.succeeded",
-            event_json={"steps": [{"step_key": r.get("step_key", None), "status": r.get("status")} for r in results]},
+            event_json={
+                "workflow_key": workflow_key,
+                "workflow_version": workflow_version,
+                "steps": [{"step_key": r.get("step_key"), "status": r.get("status")} for r in results],
+            },
             prev_chain_hash=None,
         )
         conn.execute(
