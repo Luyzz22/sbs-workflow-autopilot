@@ -18,3 +18,9 @@ lint:
 
 fmt:
 	ruff format services/api-gateway
+
+.PHONY: gmail-smoke-test
+gmail-smoke-test:
+	@echo "Running Gmail OAuth + API smoke test (no secrets committed)."
+	@echo "Expect: token.json generated locally (gitignored) and a successful read+send proof."
+	@python scripts/google/oauth2_test.py
