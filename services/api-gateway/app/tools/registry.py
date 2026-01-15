@@ -7,11 +7,13 @@ from typing import Callable, Dict
 from .types import ToolContext, JsonObject
 from . import echo
 from . import fail
+from . import gmail
 
 ToolFn = Callable[[JsonObject, ToolContext], JsonObject]
 
 TOOL_REGISTRY: Dict[str, ToolFn] = {
     "tool.echo": echo.execute,
+    "tool.gmail": gmail.execute,
 }
 
 # Optional test-only tools (disabled by default)
