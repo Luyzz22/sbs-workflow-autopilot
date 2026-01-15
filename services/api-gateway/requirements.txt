@@ -24,3 +24,10 @@ uvicorn==0.40.0
 uvloop==0.22.1
 watchfiles==1.1.1
 websockets==16.0
+
+# Google Gmail connector deps (pinned for CI determinism)
+google-auth==2.41.1
+google-auth-oauthlib==1.2.3
+google-auth-httplib2==0.3.0
+google-api-python-client==2.188.0
+httplib2==0.31.1
