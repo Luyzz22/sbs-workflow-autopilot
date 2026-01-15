@@ -3,3 +3,12 @@ node_modules/
 .env
 __pycache__/
 .DS_Store
+
+# --- Secrets (OAuth / Tokens) ---
+token.json
+token.pickle
+client_secret*.json
+credentials*.json
+*.pem
+*.key
+secrets/
