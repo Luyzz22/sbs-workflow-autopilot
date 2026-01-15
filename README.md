@@ -26,3 +26,12 @@ with psycopg.connect(u) as conn:
         cur.execute("SELECT id FROM workflow_run ORDER BY id LIMIT 5")
         print("workflow_run ids:", [r[0] for r in cur.fetchall()])
 PY
+
+### Gmail Tool: optional SEND (dev-gated)
+
+`tool.gmail` supports an optional `action=send`, but sending is **disabled by default**:
+
+- Requires env: `ENABLE_GMAIL_SEND=1`
+- Requires explicit scope: `https://www.googleapis.com/auth/gmail.send`
+- Otherwise the tool returns `error=send_disabled` (or `missing_send_scope`)
+
