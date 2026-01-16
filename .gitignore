@@ -12,3 +12,4 @@ credentials*.json
 *.pem
 *.key
 secrets/
+*.py[cod]

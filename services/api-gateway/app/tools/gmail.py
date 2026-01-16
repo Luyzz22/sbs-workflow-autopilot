@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import os
 import base64
+import json
+import os
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Dict, List
-
-from email.message import EmailMessage
 
 from .types import ToolContext, JsonObject
 
@@ -88,6 +88,10 @@ def execute(request_json: JsonObject, ctx: ToolContext) -> JsonObject:
       - action=list (default): lists latest messages and returns selected metadata headers
       - action=send (optional): sends a plaintext email (hard-gated by env + scopes)
 
+    Credential sources:
+      - If ctx.connector_key is set (e.g. "gmail"): load from DB connector_credential (STRICT; no file fallback)
+      - Else (legacy dev): load from token.json on disk
+
     Inputs (via request_json):
       - action: "list" | "send" (default "list")
       - max_results: int (default 5)          [list]
@@ -98,9 +102,6 @@ def execute(request_json: JsonObject, ctx: ToolContext) -> JsonObject:
       - body: str                             [send]
       - cc: str (optional)                    [send]
       - bcc: str (optional)                   [send]
-
-    Token loading:
-      - env GMAIL_TOKEN_PATH, or token.json in cwd / services/api-gateway / repo root
 
     Safety:
       - Sending requires ENV_ENABLE_SEND=1 and an explicit send scope in `scopes`.
@@ -117,21 +118,122 @@ def execute(request_json: JsonObject, ctx: ToolContext) -> JsonObject:
     req = request_json or {}
     action = str(req.get("action", "list")).strip().lower() or "list"
 
-    scopes = _parse_scopes(req.get("scopes"), action=action)
+    connector_key = (ctx.connector_key or "").strip()
+    use_db = bool(connector_key)
+
+    credential_source = "file"
+    db_cred: Dict[str, Any] | None = None
+
+    if use_db:
+        credential_source = "db"
+        try:
+            from app.connectors.credential_store import load_connector_credential, save_connector_credential_json
+        except Exception as e:
+            return {
+                "ok": False,
+                "tool": TOOL_NAME,
+                "error": "credential_store_import_failed",
+                "detail": str(e),
+            }
+
+        try:
+            db_cred = load_connector_credential(tenant_id=str(ctx.tenant_id), connector_key=connector_key)
+        except Exception as e:
+            return {
+                "ok": False,
+                "tool": TOOL_NAME,
+                "error": "credential_store_load_failed",
+                "detail": str(e),
+                "connector_key": connector_key,
+                "credential_source": credential_source,
+            }
+
+        if not db_cred or not isinstance(db_cred.get("credential_json"), dict):
+            return {
+                "ok": False,
+                "tool": TOOL_NAME,
+                "error": "credential_not_found",
+                "detail": "No connector_credential row found (or invalid credential_json).",
+                "connector_key": connector_key,
+                "credential_source": credential_source,
+            }
+
+        # Scopes precedence:
+        # - request_json.scopes if provided
+        # - else DB scopes if present
+        scopes_in = req.get("scopes", None)
+        if scopes_in is None and db_cred.get("scopes") is not None:
+            scopes_in = db_cred.get("scopes")
+        scopes = _parse_scopes(scopes_in, action=action)
+
+        try:
+            creds = Credentials.from_authorized_user_info(db_cred["credential_json"], scopes=scopes)
+        except Exception as e:
+            return {
+                "ok": False,
+                "tool": TOOL_NAME,
+                "error": "credential_parse_failed",
+                "detail": str(e),
+                "connector_key": connector_key,
+                "credential_source": credential_source,
+            }
+
+        # Refresh if needed; write-back to DB
+        try:
+            if creds and creds.expired and creds.refresh_token:
+                creds.refresh(Request())
+                try:
+                    updated = json.loads(creds.to_json())
+                    save_connector_credential_json(
+                        tenant_id=str(ctx.tenant_id),
+                        connector_key=connector_key,
+                        credential_json=updated,
+                    )
+                except Exception:
+                    # Do not fail tool execution on write-back issues; credential refresh already succeeded.
+                    pass
+        except Exception as e:
+            return {
+                "ok": False,
+                "tool": TOOL_NAME,
+                "error": "credential_refresh_failed",
+                "detail": str(e),
+                "connector_key": connector_key,
+                "credential_source": credential_source,
+            }
+
+    else:
+        # Legacy token.json path (dev convenience)
+        scopes = _parse_scopes(req.get("scopes"), action=action)
+
+        try:
+            token_path = _resolve_token_path()
+            creds = Credentials.from_authorized_user_file(str(token_path), scopes=scopes)
+
+            if creds and creds.expired and creds.refresh_token:
+                creds.refresh(Request())
+                try:
+                    token_path.write_text(creds.to_json(), encoding="utf-8")
+                except OSError:
+                    pass
+        except FileNotFoundError as e:
+            return {
+                "ok": False,
+                "tool": TOOL_NAME,
+                "error": "token_not_found",
+                "detail": str(e),
+                "credential_source": credential_source,
+            }
+        except Exception as e:
+            return {"ok": False, "tool": TOOL_NAME, "error": "unexpected_error", "detail": str(e)}
+
+    # Build Gmail API client
+    try:
+        service = build("gmail", "v1", credentials=creds, cache_discovery=False)
+    except Exception as e:
+        return {"ok": False, "tool": TOOL_NAME, "error": "gmail_client_build_failed", "detail": str(e)}
 
     try:
-        token_path = _resolve_token_path()
-        creds = Credentials.from_authorized_user_file(str(token_path), scopes=scopes)
-
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            try:
-                token_path.write_text(creds.to_json(), encoding="utf-8")
-            except OSError:
-                pass
-
-        service = build("gmail", "v1", credentials=creds, cache_discovery=False)
-
         if action == "send":
             if os.getenv(ENV_ENABLE_SEND) != "1":
                 return {
@@ -139,6 +241,7 @@ def execute(request_json: JsonObject, ctx: ToolContext) -> JsonObject:
                     "tool": TOOL_NAME,
                     "error": "send_disabled",
                     "detail": f"Sending is disabled. Set {ENV_ENABLE_SEND}=1 to allow action=send.",
+                    "credential_source": credential_source,
                 }
 
             # Require explicit send scope (least privilege; avoid silently escalating scopes).
@@ -148,6 +251,7 @@ def execute(request_json: JsonObject, ctx: ToolContext) -> JsonObject:
                     "tool": TOOL_NAME,
                     "error": "missing_send_scope",
                     "detail": f"action=send requires one of scopes={list(SEND_SCOPES)}",
+                    "credential_source": credential_source,
                 }
 
             to = str(req.get("to", "")).strip()
@@ -162,6 +266,7 @@ def execute(request_json: JsonObject, ctx: ToolContext) -> JsonObject:
                     "tool": TOOL_NAME,
                     "error": "invalid_send_request",
                     "detail": "Missing required fields for send: to, subject, body",
+                    "credential_source": credential_source,
                 }
 
             raw = _build_raw_email(to=to, subject=subject, body=body, cc=cc, bcc=bcc)
@@ -170,6 +275,7 @@ def execute(request_json: JsonObject, ctx: ToolContext) -> JsonObject:
                 "ok": True,
                 "tool": TOOL_NAME,
                 "action": "send",
+                "credential_source": credential_source,
                 "id": resp.get("id"),
                 "threadId": resp.get("threadId"),
                 "labelIds": resp.get("labelIds"),
@@ -223,11 +329,16 @@ def execute(request_json: JsonObject, ctx: ToolContext) -> JsonObject:
                 }
             )
 
-        return {"ok": True, "tool": TOOL_NAME, "action": "list", "count": len(out), "messages": out}
+        return {
+            "ok": True,
+            "tool": TOOL_NAME,
+            "action": "list",
+            "credential_source": credential_source,
+            "count": len(out),
+            "messages": out,
+        }
 
-    except FileNotFoundError as e:
-        return {"ok": False, "tool": TOOL_NAME, "error": "token_not_found", "detail": str(e)}
     except HttpError as e:
-        return {"ok": False, "tool": TOOL_NAME, "error": "gmail_http_error", "detail": str(e)}
+        return {"ok": False, "tool": TOOL_NAME, "error": "gmail_http_error", "detail": str(e), "credential_source": credential_source}
     except Exception as e:
-        return {"ok": False, "tool": TOOL_NAME, "error": "unexpected_error", "detail": str(e)}
+        return {"ok": False, "tool": TOOL_NAME, "error": "unexpected_error", "detail": str(e), "credential_source": credential_source}
