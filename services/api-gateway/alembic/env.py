@@ -15,7 +15,6 @@ API_ROOT = Path(__file__).resolve().parents[1]  # services/api-gateway
 if str(API_ROOT) not in sys.path:
     sys.path.insert(0, str(API_ROOT))
 
-
 config = context.config
 
 # Logging configured via alembic.ini
@@ -23,18 +22,56 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 
+def _normalize_database_url(url: str) -> str:
+    """
+    Normalize Postgres URLs to the application's preferred SQLAlchemy driver.
+
+    - Heroku-style 'postgres://...' -> 'postgresql://...'
+    - Bare 'postgresql://...'       -> 'postgresql+psycopg://...'
+    - Leave explicit driver URLs intact (e.g. postgresql+psycopg://..., postgresql+psycopg2://...)
+    """
+    u = (url or "").strip()
+    if not u:
+        return u
+
+    # Common legacy scheme used by some providers.
+    if u.startswith("postgres://"):
+        u = u.replace("postgres://", "postgresql://", 1)
+
+    # If no explicit driver is specified, force psycopg (psycopg3) to avoid psycopg2 import errors.
+    if u.startswith("postgresql://"):
+        u = u.replace("postgresql://", "postgresql+psycopg://", 1)
+
+    return u
+
+
 def _get_database_url() -> str:
     """
     Enterprise rule: DB URL must be injectable via environment for CI/CD and prod.
     Fallback to alembic.ini is allowed for local developer convenience only.
+
+    Supported env vars (in priority order):
+      - DATABASE_URL
+      - SQLALCHEMY_DATABASE_URL
+      - AUTOPILOT_DB_URL
+
+    Normalization:
+      - If a Postgres URL is provided without an explicit SQLAlchemy driver
+        (postgresql://...), normalize to the app's preferred driver
+        (postgresql+psycopg://...) to avoid accidental psycopg2 usage.
+      - Also normalizes postgres:// -> postgresql://.
     """
-    url = os.getenv("DATABASE_URL") or os.getenv("SQLALCHEMY_DATABASE_URL")
+    url = (
+        os.getenv("DATABASE_URL")
+        or os.getenv("SQLALCHEMY_DATABASE_URL")
+        or os.getenv("AUTOPILOT_DB_URL")
+    )
     if url:
-        return url
+        return _normalize_database_url(url)
 
     url = config.get_main_option("sqlalchemy.url")
     if url:
-        return url
+        return _normalize_database_url(url)
 
     raise RuntimeError(
         "DATABASE_URL is not set and sqlalchemy.url is missing in alembic.ini. "
@@ -44,9 +81,10 @@ def _get_database_url() -> str:
 
 def _load_target_metadata():
     """
-    Autogenerate needs target_metadata. Your repo scan did not find a Base/MetaData,
-    so we keep this best-effort loader and allow runtime without autogenerate.
-    If you later add SQLAlchemy models, wire your Base here.
+    Autogenerate needs target_metadata. This repo currently uses SQL-first migrations,
+    so we keep a best-effort loader and allow runtime without autogenerate.
+
+    If you later add SQLAlchemy models, wire your Base.metadata here.
     """
     candidates = [
         ("app.db.base", "Base"),
