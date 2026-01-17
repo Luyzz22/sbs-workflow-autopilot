@@ -53,6 +53,32 @@ def run_step(payload: StepRunIn, request: Request):
 
     try:
         with engine.begin() as conn:
+            # 0) Validate workflow_run_id exists (avoid FK 500 -> 400)
+            try:
+                uuid.UUID(str(run_id))
+            except Exception:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "error": "invalid_workflow_run_id",
+                        "message": f"workflow_run_id is not a valid UUID: {run_id}",
+                    },
+                )
+            wr = conn.execute(
+                text(
+                    "SELECT 1 FROM workflow_run WHERE tenant_id=:tenant_id AND id=:id LIMIT 1"
+                ),
+                {"tenant_id": str(tenant_id), "id": str(run_id)},
+            ).fetchone()
+            if not wr:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "error": "unknown_workflow_run",
+                        "message": f"workflow_run_id is not present in workflow_run for this tenant: {run_id}",
+                    },
+                )
+
             # 1) Idempotency: if tool_call exists, return it (success) or 500 (failed)
             existing = conn.execute(
                 text(
